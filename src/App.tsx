@@ -42,7 +42,7 @@ import {
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
-const genAI = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
+const genAI = new GoogleGenAI({ apiKey: (import.meta as any).env?.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY! });
 
 // --- Utils ---
 function cn(...inputs: ClassValue[]) {
@@ -855,17 +855,38 @@ const InsurerClaims = () => {
   }, [user]);
 
   const runAIEvaluation = async (claim: any) => {
+    console.log("Starting AI evaluation for claim:", claim.id);
+    
+    // Check if API key is available
+    const apiKey = (import.meta as any).env?.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      console.error("GEMINI_API_KEY not found");
+      alert('AI Evaluation Error: API key not configured');
+      return;
+    }
+    console.log("API key is available");
+    
+    if (!genAI) {
+      console.error("genAI not initialized");
+      alert('AI Evaluation Error: AI service not initialized');
+      return;
+    }
+    console.log("genAI is initialized");
+    
     setIsAIWorking(claim.id);
     // Don't clear previous result immediately to avoid flickering
     try {
       // Fetch all images for this car
+      console.log("Fetching car data for car_id:", claim.car_id);
       const carData = await api.get(`/api/cars/${claim.car_id}`);
       if (!carData || carData.error) throw new Error("Could not retrieve asset data");
       
       const gallery = [carData.image_url, ...(carData.gallery || [])].filter(Boolean);
+      console.log("Gallery images:", gallery);
       
       const imagesBase64 = await Promise.all(gallery.map(async (url) => {
         try {
+          console.log("Loading image:", url);
           const response = await fetch(url);
           if (!response.ok) return null;
           const blob = await response.blob();
@@ -881,6 +902,7 @@ const InsurerClaims = () => {
       }));
 
       const validImages = imagesBase64.filter(img => img !== null) as string[];
+      console.log("Valid images loaded:", validImages.length);
 
       const promptString = `
         Automotive Condition & Insurance Audit:
@@ -901,23 +923,56 @@ const InsurerClaims = () => {
         }
       `;
 
-      const parts = validImages.map(data => ({ inlineData: { mimeType: "image/jpeg", data } }));
-      parts.push({ text: promptString } as any);
+      const parts: any[] = validImages.map(data => ({ inlineData: { mimeType: "image/jpeg", data } }));
+      parts.push({ text: promptString });
 
-      const model = genAI.getGenerativeModel({ 
-        model: "gemini-1.5-flash",
-        generationConfig: { responseMimeType: "application/json" }
-      });
+      console.log("Making API call with", validImages.length, "images");
+      console.log("API Key available:", !!(import.meta as any).env?.VITE_GEMINI_API_KEY || !!process.env.GEMINI_API_KEY);
 
-      const result = await model.generateContent({
-        contents: [{ role: 'user', parts }]
-      });
-      const response = await result.response;
-      const aiText = response.text() || "{}";
+      const modelCandidates = [
+        "gemini-2.5-flash",
+        "gemini-2.5",
+        "gemini-2.1",
+        "gemini-2.0-flash"
+      ];
+      let response: any = null;
+      let lastModelError: any = null;
+
+      for (const candidateModel of modelCandidates) {
+        try {
+          console.log(`Trying Gemini model: ${candidateModel}`);
+          response = await genAI.models.generateContent({
+            model: candidateModel,
+            contents: { parts },
+            config: {
+              responseMimeType: "application/json"
+            }
+          });
+          break;
+        } catch (modelError) {
+          lastModelError = modelError;
+          const message = String(modelError?.message || modelError);
+          if (/high demand|unavailable|503/i.test(message) || /not found|404/i.test(message)) {
+            console.warn(`Model ${candidateModel} unavailable, trying next fallback:`, message);
+            continue;
+          }
+          throw modelError;
+        }
+      }
+
+      if (!response) {
+        const message = lastModelError?.message || "All Gemini models were unavailable.";
+        throw new Error(message);
+      }
+
+      console.log("API response received from model");
+      const aiText = response.text || "{}";
+      console.log("AI response text:", aiText);
       
       let aiResult: any = {};
       try {
         aiResult = JSON.parse(aiText.trim().replace(/^```json/, '').replace(/```$/, ''));
+        console.log("Parsed AI result:", aiResult);
         
         // Normalize score
         if (aiResult.score > 0 && aiResult.score <= 1) {
