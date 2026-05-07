@@ -1,0 +1,8 @@
+{
+  "name": "DriveSure",
+  "description": "A luxury blockchain-powered car portal with AI-based vehicle scoring and smart valuation.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": []
+}
